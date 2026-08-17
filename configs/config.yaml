@@ -1,0 +1,117 @@
+# sagemaker_finetuning configuration -- Qwen3-VL-4B-Instruct QLoRA fine-tuning
+#
+# Replaces the earlier Nova 2 Lite / SageMaker HyperPod recipe approach
+# (dropped due to the ml.p5.48xlarge GPU quota block and cost). This
+# pipeline fine-tunes Qwen/Qwen3-VL-4B-Instruct from Hugging Face
+# directly, via QLoRA, on a single ml.g4dn.2xlarge SageMaker notebook
+# instance (1x NVIDIA T4, 16GB).
+#
+# Ground truth is a COPY of bedrock_finetuning's already-prepared,
+# already-deduplicated, correctly-labeled dataset (same 6 defect
+# classes, same canonical label names, same source images), copied into
+# source_data/ so this whole folder is self-contained and can be
+# uploaded to a SageMaker notebook instance on its own -- see
+# scripts/prepare_data.py. This is a copy, not a live link: if
+# bedrock_finetuning's dataset changes later, re-copy source_data/ by
+# hand (or point these paths back at ../bedrock_finetuning/data/... if
+# you'd rather stay in sync automatically instead of self-contained).
+
+aws:
+  region: us-east-1
+  profile: null  # null = use the default credential chain (on a notebook instance, its own attached IAM execution role)
+
+s3:
+  # Optional -- only used by the notebook's final "back up adapter to S3"
+  # cell. Nothing else in this pipeline touches S3 at all (data prep and
+  # training run entirely against local disk -- see README.md "for this
+  # fine tuning process we don't need s3?").
+  bucket: mlops-labeling-data-bucket
+  prefix: qwen3-vl-4b-defect-lora
+
+# Paths below are relative to the sagemaker_finetuning/ project root.
+data:
+  train_jsonl: source_data/jsonl/train.jsonl
+  train_images_dir: source_data/raw/train/images
+  test_jsonl: source_data/jsonl/test.jsonl
+  test_images_dir: source_data/raw/test/images
+
+  # Source images run up to 9028x4620 -- far too large to fine-tune a 4B
+  # VLM on a single 16GB T4. Every image is downscaled to this max
+  # dimension (long side, aspect ratio preserved, downscale-only) before
+  # training; every bounding box is rescaled by the same factor.
+  #
+  # KNOWN TRADEOFF, not a bug: V_Crack and Micro_Crack boxes are only a
+  # few pixels wide even at full resolution (this project established
+  # that repeatedly with the Bedrock/Nova pipeline). Shrinking a ~7000px
+  # image down to 1280px shrinks those same defects by the same ~5-7x --
+  # they may become too small for the model to learn reliably. If
+  # V_Crack/Micro_Crack recall turns out poor after training, the next
+  # step is tiling (crop into overlapping regions at native resolution,
+  # like the RT-DETR pipeline in single_defect_bedrock/ already proved
+  # works for exactly this problem) rather than tuning this number
+  # further -- this was a deliberate, explicit tradeoff, not an oversight.
+  max_dimension: 1280
+
+model:
+  base_model: "Qwen/Qwen3-VL-4B-Instruct"
+  # transformers must be installed from source for Qwen3-VL support (see
+  # requirements.txt) -- not yet in a released PyPI version as of writing.
+
+qlora:
+  # 4-bit (NF4) quantization of the frozen base model -- brings it from
+  # ~8GB (fp16) down to ~2-2.5GB, leaving headroom in the T4's 16GB for
+  # image activations/gradients. Compute dtype is float16, not bfloat16
+  # -- the T4 (Turing architecture) lacks native bf16 tensor core
+  # support that newer (Ampere+) GPUs have.
+  load_in_4bit: true
+  bnb_4bit_quant_type: nf4
+  bnb_4bit_compute_dtype: float16
+  bnb_4bit_use_double_quant: true
+
+  # LoRA adapts only the language-model backbone's linear layers (attention
+  # + MLP projections), not the vision encoder -- standard practice for
+  # this kind of task (teaching new output behavior/format, not new visual
+  # features) and keeps memory/compute lower, appropriate for a T4.
+  # scripts/qwen_dataset.py's find_lora_target_modules() introspects the
+  # actual loaded model for these names rather than hardcoding blindly,
+  # since exact module naming inside Qwen3-VL wasn't independently
+  # verified beyond the model's public usage examples.
+  target_module_patterns: ["q_proj", "k_proj", "v_proj", "o_proj", "gate_proj", "up_proj", "down_proj"]
+  r: 16
+  lora_alpha: 32
+  lora_dropout: 0.05
+
+training:
+  # Batch size 1 with gradient accumulation -- both for T4 memory
+  # headroom AND because Qwen-VL's dynamic-resolution vision encoder
+  # produces a different-shaped pixel_values/image_grid_thw per image,
+  # which is simplest to handle one example at a time rather than
+  # building a padding/collation scheme for variable-shape vision inputs.
+  per_device_train_batch_size: 1
+  gradient_accumulation_steps: 8   # effective batch size 8
+  num_train_epochs: 3
+  learning_rate: 0.0002
+  warmup_ratio: 0.03
+  logging_steps: 5
+  save_strategy: epoch
+  save_total_limit: 2
+  gradient_checkpointing: true     # trades compute for memory -- needed at this GPU size
+  output_dir: runs/qwen3-vl-4b-defect-lora
+  seed: 42
+
+# Same system prompt and JSON output schema used throughout the rest of
+# this project (bedrock_finetuning/configs/prompts.py) -- switching the
+# training platform/model doesn't change the task definition, so this
+# stays a straight copy for continuity with existing tooling and the
+# already-validated defect taxonomy. If you want a different prompt,
+# edit it here AND in scripts/qwen_dataset.py's import of it.
+defect_labels:
+  - Dead_Cell
+  - Micro_Crack
+  - Grid_Defect
+  - Scratch
+  - V_Crack
+  - X_Crack
+
+logging:
+  level: INFO

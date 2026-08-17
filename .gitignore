@@ -1,0 +1,11 @@
+venv/
+__pycache__/
+*.pyc
+
+# Large binary data / generated artifacts -- not source, don't commit.
+# source_data/ is a ~227MB copy of bedrock_finetuning's labeled dataset;
+# data/ is prepare_data.py's regenerable output (resized images + manifests);
+# runs/ is training checkpoints/adapters.
+# source_data/
+data/
+runs/

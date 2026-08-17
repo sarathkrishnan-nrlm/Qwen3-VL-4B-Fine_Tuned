@@ -1,0 +1,21 @@
+# Core
+PyYAML>=6.0
+tqdm>=4.66.0
+Pillow>=10.0.0
+
+# Qwen3-VL requires transformers built from source (not yet in a
+# released PyPI version as of writing) -- install separately:
+#   pip install -U "git+https://github.com/huggingface/transformers"
+# Listed here as a comment, not a pinned line, since pip can't express
+# "latest from a git branch" as a normal requirements.txt entry
+# alongside version-pinned packages the way this file's other lines work.
+
+# QLoRA fine-tuning stack
+torch>=2.1.0
+peft>=0.11.0
+bitsandbytes>=0.43.0
+accelerate>=0.30.0
+
+# boto3 only needed if you still use scripts/upload_data.py or similar
+# S3 interaction -- not required for the notebook's core train/eval loop.
+boto3>=1.35.0
